@@ -6,6 +6,20 @@
     --space: .25rem;
 }
 
+@theme static {
+    --color-miku-50: #effcfa;
+    --color-miku-100: #d9f7f3;
+    --color-miku-200: #b5eee7;
+    --color-miku-300: #82e0d6;
+    --color-miku-400: #39c5bb;
+    --color-miku-500: #39c5bb;
+    --color-miku-600: #26a49d;
+    --color-miku-700: #21837f;
+    --color-miku-800: #1f6866;
+    --color-miku-900: #1e5655;
+    --color-miku-950: #0c3535;
+}
+
 :root {
     --ui-container: var(--container-9xl);
     --ui-space: var(--space);

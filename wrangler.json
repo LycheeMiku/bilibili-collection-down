@@ -2,6 +2,12 @@
   "compatibility_date": "2025-10-28",
   "name": "bilibili-collection",
   "main": "./.output/server/index.mjs",
+  "routes": [
+    {
+      "pattern": "bilicollections.20070831.xyz",
+      "custom_domain": true
+    }
+  ],
   "compatibility_flags": [
     "nodejs_compat",
     "no_nodejs_compat_v2"

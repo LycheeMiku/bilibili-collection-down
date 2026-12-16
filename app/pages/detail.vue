@@ -25,19 +25,19 @@ const onboardingSteps = [
   },
   {
     title: '获取资源数据',
-    description: '点击后加载资源包；已选项目会保留，可以继续获取并选择其他 ID。',
+    description: '从首页进入时会自动获取数据；手动修改 ID 后可点击按钮或按回车重新加载，已选项目会保留。',
     icon: 'i-mdi-database-search-outline',
     target: '[data-tour="detail-fetch"]',
   },
   {
     title: '选择资源包',
-    description: '数据加载完成后，从列表中选择要查看和下载的资源包。',
+    description: '数据加载完成后会默认展示首个资源包，可从下拉列表中切换查看其他资源包。',
     icon: 'i-mdi-package-variant-closed',
     target: '[data-tour="detail-package"]',
   },
   {
-    title: '全选当前资源包',
-    description: '使用全选一次选中或取消当前资源包中的所有项目。',
+    title: '全选当前或全部资源包',
+    description: '可使用「全选当前」仅勾选当前下拉条目，或使用「全选全部」一键勾选下拉菜单中所有条目的全部内容。',
     icon: 'i-mdi-checkbox-multiple-marked-outline',
     target: '[data-tour="detail-select-all"]',
   },
@@ -109,37 +109,72 @@ interface SelectedPackage {
 const activeSource = ref<DownloadSource>()
 const selectedPackages = ref<Map<string, SelectedPackage>>(new Map())
 
-const checked = ref<boolean | 'indeterminate'>(false);
 const hasValidId = (id?: number) => Number.isFinite(id) && (id as number) > 0
 const getSafeName = (name?: string) => {
   const trimmed = (name ?? '').trim()
   return trimmed.length > 0 ? trimmed : 'unknown'
 }
 
-if (route.query) {
-  if (route.query.type && typeof route.query.type === 'string') {
-    const typeNum = parseInt(route.query.type)
+function parseQueryToResult(query: typeof route.query): { type: ParsedType; id: string } {
+  let type = ParsedType.NONE
+  let id = ''
+  if (query.type && typeof query.type === 'string') {
+    const typeNum = parseInt(query.type, 10)
     if (!isNaN(typeNum) && Object.values(ParsedType).includes(typeNum)) {
-      ParsedResult.value.type = typeNum as ParsedType
+      type = typeNum as ParsedType
     }
   }
-  if (route.query.id && typeof route.query.id === 'string') {
-    ParsedResult.value.id = route.query.id
+  if (query.id && typeof query.id === 'string') {
+    id = query.id
   }
+  return { type, id }
 }
 
+function getValidSource(type: ParsedType, idStr: string): DownloadSource | undefined {
+  const trimmed = idStr.trim()
+  if (type === ParsedType.NONE || !/^\d+$/.test(trimmed)) return undefined
+  const id = Number(trimmed)
+  if (!Number.isSafeInteger(id) || id <= 0) return undefined
+  return { type: type as DownloadSourceType, id }
+}
+
+ParsedResult.value = parseQueryToResult(route.query)
+
 watch(ParsedResult, (newVal: { type: ParsedType; id: string }) => {
-  {
-    const query: Record<string, string> = {}
-    if (newVal.type !== ParsedType.NONE) {
-      query.type = newVal.type.toString()
-    }
-    if (newVal.id.trim() !== '') {
-      query.id = newVal.id.trim()
-    }
-    router.replace({ path: '/detail', query })
+  const query: Record<string, string> = {}
+  if (newVal.type !== ParsedType.NONE) {
+    query.type = newVal.type.toString()
   }
-}, { deep: true, immediate: true })
+  const trimmedId = newVal.id.trim()
+  if (trimmedId !== '') {
+    query.id = trimmedId
+  }
+  const currentType = typeof route.query.type === 'string' ? route.query.type : undefined
+  const currentId = typeof route.query.id === 'string' ? route.query.id : undefined
+  if (currentType === query.type && currentId === query.id) {
+    return
+  }
+  router.replace({ path: '/detail', query })
+}, { deep: true })
+
+watch(() => [route.query.type, route.query.id], () => {
+  if (!import.meta.client) return
+  const parsed = parseQueryToResult(route.query)
+  if (parsed.type === ParsedResult.value.type && parsed.id.trim() === ParsedResult.value.id.trim()) {
+    return
+  }
+  ParsedResult.value = parsed
+  const validSource = getValidSource(parsed.type, parsed.id)
+  if (validSource && !sourceMatches(activeSource.value, validSource)) {
+    void fetchData()
+  }
+})
+
+onMounted(() => {
+  if (getValidSource(ParsedResult.value.type, ParsedResult.value.id)) {
+    void fetchData()
+  }
+})
 
 const packageTypeLabels: Partial<Record<PackageType, string>> = {
   [PackageType.Card]: '收藏集',
@@ -211,8 +246,8 @@ function reconcileSelectedPackages(source: DownloadSource, packages: DetailedDat
 async function fetchData() {
   if (fetching.value) return
 
-  const id = Number(ParsedResult.value.id)
-  if (!Number.isSafeInteger(id) || id <= 0 || ParsedResult.value.type === ParsedType.NONE) {
+  const source = getValidSource(ParsedResult.value.type, ParsedResult.value.id)
+  if (!source) {
     toast.add({
       title: '请输入有效的正整数 ID 并选择类型',
       icon: 'i-mdi-alert-circle',
@@ -222,10 +257,7 @@ async function fetchData() {
   }
 
   fetching.value = true
-  const source: DownloadSource = {
-    type: ParsedResult.value.type as DownloadSourceType,
-    id
-  }
+  const { id } = source
   const isCollection = source.type === ParsedType.DLC
   const typeLabel = isCollection ? '收藏集' : '主题'
   const warnings: string[] = []
@@ -237,8 +269,7 @@ async function fetchData() {
     ItemsArray.value = packages
     activeSource.value = source
     reconcileSelectedPackages(source, packages)
-    currentPackage.value = { id: 0, type: PackageType.Undefined, data: [] }
-    checked.value = false
+    currentPackage.value = packages[0] ?? { id: 0, type: PackageType.Undefined, data: [] }
     if (warnings.length > 0) {
       toast.add({
         title: `获取 ${typeLabel}ID ${id} 基本成功`,
@@ -329,7 +360,6 @@ function removeCardByKey(cardKey: string, selectionKey: string) {
   const nextCardKeys = new Set(selection.cardKeys)
   nextCardKeys.delete(cardKey)
   updatePackageSelection(selection.packageData, nextCardKeys, selection.source)
-  refreshSelectedCards()
 }
 
 function setActiveCard(currentCard: PackageDataType, pkg: DetailedData | undefined) {
@@ -346,7 +376,6 @@ function setActiveCard(currentCard: PackageDataType, pkg: DetailedData | undefin
     }
     updatePackageSelection(pkg, cardMap)
   }
-  refreshSelectedCards()
 }
 
 type DragSelectionMode = 'replace' | 'add' | 'toggle'
@@ -473,7 +502,6 @@ function updateCardSelection(event: PointerEvent) {
   if (selectionUnchanged) return
 
   updatePackageSelection(dragPackage, nextSelection)
-  refreshSelectedCards()
 }
 
 function finishCardSelection(event: PointerEvent) {
@@ -508,35 +536,98 @@ onBeforeUnmount(() => {
   if (suppressClickTimer) clearTimeout(suppressClickTimer)
 })
 
-function toggleSelectAllCards() {
-  if (currentPackage.value.id === 0) {
-    return
+function getPackageCardKeys(pkg: DetailedData): Set<string> {
+  const keys = new Set<string>()
+  for (const card of pkg.data) {
+    keys.add(getCardSelectKey(card))
   }
-  if (checked.value === true) {
-    const newSet = new Set<string>()
-    currentPackage.value.data.forEach((card) => {
-      newSet.add(getCardSelectKey(card))
-    })
-    updatePackageSelection(currentPackage.value, newSet)
+  return keys
+}
+
+const uniqueItemsArray = computed<DetailedData[]>(() => {
+  const seen = new Set<string>()
+  const result: DetailedData[] = []
+  for (const pkg of ItemsArray.value) {
+    const key = getPackageKey(pkg)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(pkg)
+  }
+  return result
+})
+
+const currentPackageTotalCount = computed(() => {
+  if (currentPackage.value.id === 0) return 0
+  return getPackageCardKeys(currentPackage.value).size
+})
+
+const currentPackageChecked = computed<boolean | 'indeterminate'>(() => {
+  const total = currentPackageTotalCount.value
+  if (total === 0 || !activeSource.value) return false
+  const selectedKeys = getSelectedPackage(currentPackage.value)?.cardKeys
+  if (!selectedKeys || selectedKeys.size === 0) return false
+  const allKeys = getPackageCardKeys(currentPackage.value)
+  let matched = 0
+  for (const key of allKeys) {
+    if (selectedKeys.has(key)) matched++
+  }
+  if (matched === 0) return false
+  return matched === total ? true : 'indeterminate'
+})
+
+const allPackagesTotalCount = computed(() => {
+  return uniqueItemsArray.value.reduce((total, pkg) => total + getPackageCardKeys(pkg).size, 0)
+})
+
+const allPackagesChecked = computed<boolean | 'indeterminate'>(() => {
+  const total = allPackagesTotalCount.value
+  if (total === 0 || !activeSource.value) return false
+  let matched = 0
+  for (const pkg of uniqueItemsArray.value) {
+    const selectedKeys = getSelectedPackage(pkg)?.cardKeys
+    if (!selectedKeys || selectedKeys.size === 0) continue
+    const allKeys = getPackageCardKeys(pkg)
+    for (const key of allKeys) {
+      if (selectedKeys.has(key)) matched++
+    }
+  }
+  if (matched === 0) return false
+  return matched === total ? true : 'indeterminate'
+})
+
+function toggleSelectCurrentPackage(nextValue: boolean | 'indeterminate') {
+  if (currentPackage.value.id === 0 || !activeSource.value) return
+  if (nextValue === true) {
+    updatePackageSelection(currentPackage.value, getPackageCardKeys(currentPackage.value))
   } else {
     updatePackageSelection(currentPackage.value, new Set())
   }
 }
 
-function refreshSelectedCards() {
-  if (currentPackage.value.id === 0) {
-    return
-  }
-  const cardMap = getSelectedPackage(currentPackage.value)?.cardKeys
-  if (cardMap?.size === currentPackage.value.data.length) {
-    checked.value = true
+function toggleSelectAllPackages(nextValue: boolean | 'indeterminate') {
+  if (!activeSource.value || uniqueItemsArray.value.length === 0) return
+  const nextSelections = new Map(selectedPackages.value)
+  if (nextValue === true) {
+    for (const pkg of uniqueItemsArray.value) {
+      const cardKeys = getPackageCardKeys(pkg)
+      const selectionKey = getSelectionKey(activeSource.value, pkg)
+      if (cardKeys.size === 0) {
+        nextSelections.delete(selectionKey)
+      } else {
+        nextSelections.set(selectionKey, {
+          source: { ...activeSource.value },
+          packageKey: getPackageKey(pkg),
+          packageData: pkg,
+          cardKeys
+        })
+      }
+    }
   } else {
-    if (!cardMap || cardMap?.size === 0) {
-      checked.value = false
-    } else {
-      checked.value = 'indeterminate'
+    for (const pkg of uniqueItemsArray.value) {
+      nextSelections.delete(getSelectionKey(activeSource.value, pkg))
     }
   }
+  selectedPackages.value = nextSelections
 }
 
 const generatedTreeData = ref<TreeItem[]>([])
@@ -554,7 +645,6 @@ const selectedSourceCount = computed(() => new Set(
 
 function clearAllSelections() {
   selectedPackages.value = new Map()
-  checked.value = false
 }
 
 watch(selectedPackages, () => {
@@ -870,9 +960,9 @@ async function refreshSelectedDownloadFiles(): Promise<DownloadMetaData[]> {
     ItemsArray.value = refreshedActivePackages
     currentPackage.value = currentPackageKey
       ? refreshedActivePackages.find(pkg => getPackageKey(pkg) === currentPackageKey)
+        ?? refreshedActivePackages[0]
         ?? { id: 0, type: PackageType.Undefined, data: [] }
-      : currentPackage.value
-    refreshSelectedCards()
+      : refreshedActivePackages[0] ?? currentPackage.value
   }
 
   const files = buildDownloadFiles(refreshedSelections)
@@ -895,27 +985,64 @@ const downloadFiles = ref<DownloadMetaData[]>([])
 
 <template>
   <div>
-    <div data-tour="detail-query" class="flex justify-center-safe items-center-safe gap-1 min-h-9 flex-wrap">
+    <form data-tour="detail-query" class="flex justify-center-safe items-center-safe gap-1 min-h-9 flex-wrap" @submit.prevent="fetchData">
       <USelect
-v-model="ParsedResult.type" data-tour="detail-type" icon="i-material-symbols-category" class="w-32 max-sm:grow" value-key="id"
-        :items="selectItem" />
-      <UInput v-model="ParsedResult.id" data-tour="detail-id" icon="i-mdi-identifier" class="w-64 max-sm:grow" placeholder="id" />
+        v-model="ParsedResult.type"
+        data-tour="detail-type"
+        icon="i-material-symbols-category"
+        class="w-32 max-sm:grow"
+        value-key="id"
+        :items="selectItem"
+      />
+      <UInput
+        v-model="ParsedResult.id"
+        data-tour="detail-id"
+        icon="i-mdi-identifier"
+        class="w-64 max-sm:grow"
+        placeholder="id"
+      />
       <UButton
-data-tour="detail-fetch" trailing-icon="i-ic-arrow-forward" size="md" variant="outline" color="secondary" class="w-full sm:w-auto text-nowrap"
-        :loading="fetching" @click="fetchData">
+        data-tour="detail-fetch"
+        trailing-icon="i-ic-arrow-forward"
+        size="md"
+        variant="outline"
+        color="secondary"
+        type="submit"
+        class="w-full sm:w-auto text-nowrap"
+        :loading="fetching"
+      >
         获取数据
       </UButton>
-    </div>
+    </form>
     <UProgress v-if="fetching" class="mt-3" animation="carousel" aria-label="正在获取数据" />
     <USeparator class="m-2" size="md" />
     <div data-tour="detail-select" class="flex justify-center-safe items-center flex-wrap gap-4 max-sm:gap-1 ">
-      <div class="flex justify-center-safe items-center gap-1 grow">
+      <div class="flex justify-center-safe items-center gap-3 grow flex-wrap sm:flex-nowrap">
         <USelectMenu
-v-model="currentPackage" data-tour="detail-package" class="min-w-40 grow" label-key="name" :items="ItemsArray as any"
-          @change="refreshSelectedCards" />
-        <UCheckbox
-v-model="checked" data-tour="detail-select-all" :disabled="currentPackage.id === 0" label="全选" class="justify-center text-nowrap"
-          size="lg" @change="toggleSelectAllCards" />
+          v-model="currentPackage"
+          data-tour="detail-package"
+          class="min-w-40 grow"
+          label-key="name"
+          :items="ItemsArray as any"
+        />
+        <div data-tour="detail-select-all" class="flex items-center gap-3 shrink-0">
+          <UCheckbox
+            :model-value="currentPackageChecked"
+            :disabled="currentPackageTotalCount === 0"
+            label="全选当前"
+            class="justify-center text-nowrap"
+            size="lg"
+            @update:model-value="toggleSelectCurrentPackage"
+          />
+          <UCheckbox
+            :model-value="allPackagesChecked"
+            :disabled="allPackagesTotalCount === 0"
+            label="全选全部"
+            class="justify-center text-nowrap"
+            size="lg"
+            @update:model-value="toggleSelectAllPackages"
+          />
+        </div>
       </div>
       <UBadge v-if="selectedItemCount > 0" color="neutral" variant="soft" size="md">
         {{ selectedSourceCount }} 个来源 · {{ selectedItemCount }} 项

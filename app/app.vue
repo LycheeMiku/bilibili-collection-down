@@ -7,7 +7,6 @@ const { requestTour } = useOnboardingTour()
 
 const currentTourId = computed(() => ({
   '/': 'home',
-  '/search': 'search',
   '/detail': 'detail',
 })[route.path])
 
@@ -21,12 +20,6 @@ const navigationItems = computed<NavigationMenuItem[]>(() => [
     icon: 'i-mdi-home',
     to: '/',
     active: route.path === '/',
-  },
-  {
-    label: 'Search',
-    icon: 'i-mdi-search',
-    to: '/search',
-    active: route.path === '/search',
   },
   {
     label: 'Detail',
@@ -70,7 +63,7 @@ const navigationItems = computed<NavigationMenuItem[]>(() => [
             data-tour="github-link"
             color="neutral"
             variant="ghost"
-            to="https://github.com/heartalborada-del/Collection-Down"
+            to="https://github.com/LycheeMiku/bilibili-collection-down"
             target="_blank"
             icon="i-simple-icons-github"
             aria-label="GitHub"
