@@ -11,6 +11,7 @@
     "desktop:start": "yarn build && yarn desktop:install && yarn --cwd desktop start",
     "dev": "nuxt dev",
     "generate": "nuxt generate",
+    "package:local": "nuxt build && node scripts/package-local.mjs",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare"
   },
