@@ -1,17 +1,11 @@
-# [Collection Down](https://cd.griseo.top/)
+# [Collection Down](https://bilicollections.20070831.xyz)
 
-- [![EdgeOne](https://img.shields.io/website?url=https%3A%2F%2Fcd-eo.griseo.top&style=flat&logo=edgeone&label=EdgeOne) cd-eo.griseo.top](https://cd-eo.griseo.top)
-- [![Netlify Deploy](https://img.shields.io/netlify/e6d5a4e0-dee1-4261-833e-2f47f509c68f?logo=netlify) cd-netlify.griseo.top](https://cd-netlify.griseo.top)
-- [![Cloudflare](https://img.shields.io/website?url=https%3A%2F%2Fcd-cloudflare.griseo.top&style=flat&logo=cloudflare&label=Cloudflare) cd-cloudflare.griseo.top](https://cd-cloudflare.griseo.top)
-- [![Vercel Deploy](https://img.shields.io/website?url=https%3A%2F%2Fcd-vercel.griseo.top&style=flat&logo=vercel&label=Vercel) ~~cd-vercel.griseo.top~~](https://cd-vercel.griseo.top) **因超出限制而被暂停部署**
 
-又一个Bilibili收藏集下载工具，支持下载视频，图片，表情包等
+Bilibili收藏集下载工具，支持下载视频，图片，表情包等
 
 此项目旨在给予B站用户更好的站装扮以及收藏集下载体验
 
-基于Vue3+Nuxt.js开发
-## Group
-QQ Group: [1031419163](https://qun.qq.com/universal-share/share?ac=1&authKey=Z%2Fi6gDC%2F21mFPhcpKww4o3IsSMJnv%2FW5sp%2F70IwX4W7OQuROILQD509rAjudD4f5&busi_data=eyJncm91cENvZGUiOiIxMDMxNDE5MTYzIiwidG9rZW4iOiJ3WWN0QVpBdzc4TG84KzgvUGpKUVQ2K1ZBMHVRTjRpUGw0dm5qeTlVSEJJdkFrcTBTUWs2T1B6ZnlVMGIwb21BIiwidWluIjoiMzEyNTI3OTU2MiJ9&data=JhK6VLx_39V3raM4aXxYBOCwOsKY5aZdngAzlkZVjGijaiY5Rikl2Z_GhQWgajsX3ArSQL4YrbScK9FzZai37Q&svctype=4&tempid=h5_group_info)
+
 ## Thanks To
 - [bilibili-collections-archive](https://github.com/CloudyEagle/bilibili-collections-archive)
 - [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)
