@@ -108,6 +108,7 @@ interface SelectedPackage {
 
 const activeSource = ref<DownloadSource>()
 const selectedPackages = ref<Map<string, SelectedPackage>>(new Map())
+const sourceNames = ref<Map<string, string>>(new Map())
 
 const hasValidId = (id?: number) => Number.isFinite(id) && (id as number) > 0
 const getSafeName = (name?: string) => {
@@ -138,7 +139,26 @@ function getValidSource(type: ParsedType, idStr: string): DownloadSource | undef
   return { type: type as DownloadSourceType, id }
 }
 
+function recordRouteSourceName(query: typeof route.query) {
+  const parsed = parseQueryToResult(query)
+  const validSource = getValidSource(parsed.type, parsed.id)
+  if (!validSource) return
+  if (typeof query.name === 'string') {
+    const trimmedName = query.name.trim()
+    if (trimmedName.length > 0) {
+      sourceNames.value.set(getSourceKey(validSource), trimmedName)
+    }
+  }
+}
+
+function inferSourceNameFromPackages(packages: DetailedData[]): string | undefined {
+  const preferred = packages.find(pkg => pkg.type === PackageType.Card || pkg.type === PackageType.Theme) ?? packages[0]
+  const rawName = preferred?.name?.replace(/^(收藏集|主题|表情包|杂项)-/, '').trim()
+  return rawName && rawName.length > 0 ? rawName : undefined
+}
+
 ParsedResult.value = parseQueryToResult(route.query)
+recordRouteSourceName(route.query)
 
 watch(ParsedResult, (newVal: { type: ParsedType; id: string }) => {
   const query: Record<string, string> = {}
@@ -149,16 +169,23 @@ watch(ParsedResult, (newVal: { type: ParsedType; id: string }) => {
   if (trimmedId !== '') {
     query.id = trimmedId
   }
+  const validSource = getValidSource(newVal.type, newVal.id)
+  const knownName = validSource ? sourceNames.value.get(getSourceKey(validSource)) : undefined
+  if (knownName) {
+    query.name = knownName
+  }
   const currentType = typeof route.query.type === 'string' ? route.query.type : undefined
   const currentId = typeof route.query.id === 'string' ? route.query.id : undefined
-  if (currentType === query.type && currentId === query.id) {
+  const currentName = typeof route.query.name === 'string' ? route.query.name : undefined
+  if (currentType === query.type && currentId === query.id && currentName === query.name) {
     return
   }
   router.replace({ path: '/detail', query })
 }, { deep: true })
 
-watch(() => [route.query.type, route.query.id], () => {
+watch(() => [route.query.type, route.query.id, route.query.name], () => {
   if (!import.meta.client) return
+  recordRouteSourceName(route.query)
   const parsed = parseQueryToResult(route.query)
   if (parsed.type === ParsedResult.value.type && parsed.id.trim() === ParsedResult.value.id.trim()) {
     return
@@ -268,6 +295,13 @@ async function fetchData() {
 
     ItemsArray.value = packages
     activeSource.value = source
+    const sourceKey = getSourceKey(source)
+    if (!sourceNames.value.has(sourceKey)) {
+      const inferredName = inferSourceNameFromPackages(packages)
+      if (inferredName) {
+        sourceNames.value.set(sourceKey, inferredName)
+      }
+    }
     reconcileSelectedPackages(source, packages)
     currentPackage.value = packages[0] ?? { id: 0, type: PackageType.Undefined, data: [] }
     if (warnings.length > 0) {
@@ -642,6 +676,29 @@ const hasAnimatedCards = computed(() => currentPackage.value.data.some(item => {
 const selectedSourceCount = computed(() => new Set(
   [...selectedPackages.value.values()].map(selection => getSourceKey(selection.source))
 ).size)
+
+const downloadArchiveName = computed(() => {
+  const orderedNames: string[] = []
+  const seenKeys = new Set<string>()
+  for (const selection of selectedPackages.value.values()) {
+    if (selection.cardKeys.size === 0) continue
+    const key = getSourceKey(selection.source)
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    orderedNames.push(sourceNames.value.get(key) ?? getSourceLabel(selection.source))
+  }
+  if (orderedNames.length === 0) {
+    if (!activeSource.value) return undefined
+    return sourceNames.value.get(getSourceKey(activeSource.value)) ?? getSourceLabel(activeSource.value)
+  }
+  if (orderedNames.length === 1) {
+    return orderedNames[0]
+  }
+  if (orderedNames.length === 2) {
+    return `${orderedNames[0]}_${orderedNames[1]}`
+  }
+  return `${orderedNames[0]}等${orderedNames.length}个合集`
+})
 
 function clearAllSelections() {
   selectedPackages.value = new Map()
@@ -1124,8 +1181,13 @@ v-if="generatedTreeData.length !== 0" :items="generatedTreeData" @select="(e: Tr
     </div>
     <USeparator v-else data-tour="detail-cards" class="pt-4" label="还没有数据哦" size="lg" />
     <DownloadModal
-:open="downloadPanelOpen" :file-metadatas="downloadFiles" :selection-tree="generatedTreeData" :refresh-file-metadatas="refreshSelectedDownloadFiles"
-      @close="() => { downloadPanelOpen = false }" />
+      :open="downloadPanelOpen"
+      :file-metadatas="downloadFiles"
+      :selection-tree="generatedTreeData"
+      :archive-name="downloadArchiveName"
+      :refresh-file-metadatas="refreshSelectedDownloadFiles"
+      @close="() => { downloadPanelOpen = false }"
+    />
     <OnboardingTour tour-id="detail" :steps="onboardingSteps" />
   </div>
 </template>

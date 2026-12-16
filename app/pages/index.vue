@@ -175,7 +175,7 @@ const hasMoreResults = ref(true)
 // 简化并发控制，避免重复触发：使用布尔锁代替 Mutex
 const searching = ref(false)
 
-function navigateToDetail(type: ParsedType, id: string) {
+function navigateToDetail(type: ParsedType, id: string, name?: string) {
   const trimmedId = id.trim()
   if (type === ParsedType.NONE || trimmedId.length === 0) {
     toast.add({
@@ -187,19 +187,25 @@ function navigateToDetail(type: ParsedType, id: string) {
   }
   ParsedResult.value.type = type
   ParsedResult.value.id = trimmedId
+  const query: Record<string, string> = {
+    type: type.toString(),
+    id: trimmedId
+  }
+  const trimmedName = name?.trim()
+  if (trimmedName) {
+    query.name = trimmedName
+  }
   router.push({
     path: '/detail',
-    query: {
-      type: type.toString(),
-      id: trimmedId
-    }
+    query
   })
 }
 
 function openSearchItem(searchItem: SearchInfo) {
   navigateToDetail(
     searchItem.type === 0 ? ParsedType.DLC : ParsedType.THEME,
-    searchItem.id.toString()
+    searchItem.id.toString(),
+    searchItem.name
   )
 }
 
@@ -313,7 +319,8 @@ const CSVSelectedID = ref<string>("")
 
 function handleCSVSelect() {
   if (!CSVSelectedID.value) return
-  navigateToDetail(ParsedType.DLC, CSVSelectedID.value)
+  const matched = loadedCollectionIDs.value.find(item => item.act_id === CSVSelectedID.value)
+  navigateToDetail(ParsedType.DLC, CSVSelectedID.value, matched?.act_title)
 }
 
 async function loadCSV() {

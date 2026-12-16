@@ -48,6 +48,7 @@ const props = defineProps<{
     open: boolean;
     fileMetadatas: DownloadMetaData[];
     selectionTree?: TreeItem[];
+    archiveName?: string;
     refreshFileMetadatas?: () => Promise<DownloadMetaData[]>;
 }>();
 
@@ -124,6 +125,22 @@ function formatByteSize(bytes: number): string {
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function buildZipFilename(rawName?: string): string {
+    const sanitized = (rawName ?? '')
+        .replace(/[<>:"/\\|?*]/g, '_')
+        // eslint-disable-next-line no-control-regex
+        .replace(/[\u0000-\u001F]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/^[.\s]+|[.\s]+$/g, '')
+        .replace(/\.zip$/i, '')
+        .slice(0, 100)
+        .trim();
+    if (sanitized.length > 0) {
+        return `${sanitized}.zip`;
+    }
+    return `${new Date().toISOString().replaceAll(':', '-').replace(/\.\d{3}Z$/, '')}.zip`;
 }
 
 function clearPreparedArchive(delayRevokeMs = 0) {
@@ -453,7 +470,7 @@ async function startDownload() {
     try {
         const content = await currentDownloader.save();
         if (runId !== downloadRunId || !props.open || !content) return;
-        const filename = `${new Date().toISOString().replaceAll(':', '-').replace(/\.\d{3}Z$/, '')}.zip`;
+        const filename = buildZipFilename(props.archiveName);
         preparedArchive.value = {
             url: URL.createObjectURL(content),
             filename,
@@ -675,7 +692,7 @@ onBeforeUnmount(() => {
                   <p class="text-xs text-muted">
                     {{
                       preparedArchive
-                        ? `${settledCount} / ${fileList.length} 个文件已处理 · ZIP 大小 ${formatByteSize(preparedArchive.size)}`
+                        ? `${settledCount} / ${fileList.length} 个文件已处理 · ${preparedArchive.filename} (${formatByteSize(preparedArchive.size)})`
                         : `${settledCount} / ${fileList.length} 个文件已处理`
                     }}
                   </p>
