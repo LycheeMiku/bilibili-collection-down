@@ -15,17 +15,22 @@ export class SVGAConverter {
     }
 
     async convertToAPNG(): Promise<Blob> {
-        await this.player.mount(this.video)
-        const arrayBuffList: ArrayBuffer[] = this.player.getAllFrames();
-        const delayList = Array.from({ length: arrayBuffList.length }, () => {
-            return Math.round(1000 / this.fps) // Convert to milliseconds
-        })
+        try {
+            await this.player.mount(this.video)
+            const arrayBuffList: ArrayBuffer[] = this.player.getAllFrames();
+            const delayList = Array.from({ length: arrayBuffList.length }, () => {
+                return Math.round(1000 / this.fps) // Convert to milliseconds
+            })
 
-        const pngFile = await this.encodeWithWorker(arrayBuffList, delayList)
+            const pngFile = await this.encodeWithWorker(arrayBuffList, delayList)
+            arrayBuffList.length = 0
 
-        return new Blob([pngFile], {
-            type: 'image/apng',
-        })
+            return new Blob([pngFile], {
+                type: 'image/apng',
+            })
+        } finally {
+            this.player.destroy()
+        }
     }
 
     private encodeWithWorker(frames: ArrayBuffer[], delayList: number[]): Promise<ArrayBuffer> {

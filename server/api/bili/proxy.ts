@@ -42,9 +42,13 @@ export default defineEventHandler(async (event) => {
         }
         const resp = await fetch(query.origin as string, fetchPayload);
         const headers = new Headers();
+        const hasContentEncoding = resp.headers.has('content-encoding');
         for (const [k, v] of resp.headers) {
             const lowerKey = k.toLowerCase();
             if (lowerKey === 'content-encoding') {
+                continue;
+            }
+            if (hasContentEncoding && lowerKey === 'content-length') {
                 continue;
             }
             if (lowerKey.startsWith('x-')) {

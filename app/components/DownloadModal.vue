@@ -104,14 +104,50 @@ const downloadErrors = ref<Map<string, string>>(new Map());
 const availableFiles = ref<DownloadMetaData[]>([]);
 const refreshingLinks = ref(false);
 const downloadRunning = ref(false);
-const saving = ref(false);
+const preparingArchive = ref(false);
+const preparedArchive = ref<{ url: string; filename: string; size: number } | null>(null);
+const archiveError = ref<string | null>(null);
+const hasTriggeredSave = ref(false);
 let downloadRunId = 0;
+
+const isIOSSafari = computed(() => {
+    if (!import.meta.client || typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent;
+    const isIOS = /iP(ad|hone|od)/i.test(ua)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isWebKit = /WebKit/i.test(ua);
+    return isIOS && isWebKit;
+});
+
+function formatByteSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function clearPreparedArchive(delayRevokeMs = 0) {
+    const current = preparedArchive.value;
+    preparedArchive.value = null;
+    archiveError.value = null;
+    hasTriggeredSave.value = false;
+    if (!current) return;
+    if (delayRevokeMs > 0) {
+        const urlToRevoke = current.url;
+        setTimeout(() => URL.revokeObjectURL(urlToRevoke), delayRevokeMs);
+    } else {
+        URL.revokeObjectURL(current.url);
+    }
+}
 
 watch([() => props.open, () => props.fileMetadatas], ([open, files]) => {
     if (open) {
+        clearPreparedArchive(0);
+        downloader.value?.dispose();
+        downloader.value = null;
         step.value = 1;
         mobileFileListOpen.value = false;
-        saving.value = false;
+        preparingArchive.value = false;
         refreshingLinks.value = false;
         availableFiles.value = [...files];
     }
@@ -166,7 +202,8 @@ const allDownloadsCompleted = computed(() => fileList.value.length > 0 && fileLi
     return progress === 100 || progress === -1;
 }));
 const isDownloading = computed(() => step.value === 2 && downloadRunning.value);
-const isBusy = computed(() => refreshingLinks.value || isDownloading.value || saving.value);
+const isBusy = computed(() => refreshingLinks.value || isDownloading.value || preparingArchive.value);
+const canSaveArchive = computed(() => step.value === 2 && !downloadRunning.value && !preparingArchive.value && preparedArchive.value !== null);
 const overallProgressColor = computed<'info' | 'success' | 'warning'>(() => {
     if (!allDownloadsCompleted.value) return 'info';
     return failedCount.value > 0 ? 'warning' : 'success';
@@ -219,29 +256,38 @@ function getFileDisplayName(file: DownloadMetaData): string {
     return file.name?.trim() || file.filename.split('/').at(-1) || '未命名文件';
 }
 
-function isAllDownloadsCompleted(): boolean {
-    return allDownloadsCompleted.value && !downloadRunning.value;
+function setFileProgress(filename: string, nextValue: number) {
+    if (downloadProgress.value.get(filename) === nextValue) return;
+    downloadProgress.value.set(filename, nextValue);
 }
 
-async function save(): Promise<boolean> {
-    if (!downloader.value || !isAllDownloadsCompleted()) {
+function triggerArchiveDownload(): boolean {
+    const archive = preparedArchive.value;
+    if (!archive) {
         return false;
     }
 
-    saving.value = true;
     try {
-        const content = await downloader.value.save();
-        if (!content) return false;
         const link = document.createElement('a');
-        const objectUrl = URL.createObjectURL(content);
-        link.href = objectUrl;
-        link.download = `${new Date().toISOString().replaceAll(':', '-').replace(/\.\d{3}Z$/, '')}.zip`;
+        link.href = archive.url;
+        link.download = archive.filename;
+        link.rel = 'noopener';
+        link.style.display = 'none';
+        document.body.appendChild(link);
         link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+        hasTriggeredSave.value = true;
+        setTimeout(() => {
+            link.remove();
+        }, 1000);
+        toast.add({
+            title: '已触发压缩包下载',
+            description: '如浏览器未弹出保存提示，可再次点击“保存压缩包”。',
+            icon: 'i-mdi-check-circle',
+            color: 'success',
+        });
         return true;
     } catch (error) {
-        console.error('Failed to save download archive:', error);
+        console.error('Failed to trigger archive download:', error);
         toast.add({
             title: '保存压缩包失败',
             description: getErrorMessage(error, '请稍后重试'),
@@ -249,8 +295,6 @@ async function save(): Promise<boolean> {
             color: 'error'
         });
         return false;
-    } finally {
-        saving.value = false;
     }
 }
 
@@ -259,9 +303,10 @@ const LOTTIE_COMMENT = new Blob([
 ], { type: 'text/plain' });
 
 async function startDownload() {
-    if (refreshingLinks.value || downloadRunning.value || saving.value) return;
+    if (refreshingLinks.value || downloadRunning.value || preparingArchive.value) return;
 
     const runId = ++downloadRunId;
+    clearPreparedArchive(0);
     if (props.refreshFileMetadatas) {
         refreshingLinks.value = true;
         try {
@@ -299,11 +344,17 @@ async function startDownload() {
 
     downloadProgress.value.clear();
     downloadErrors.value.clear();
-    downloader.value?.cancelAllDownloads();
+    downloader.value?.dispose();
+
+    const requestedParallel = Math.min(32, Math.max(1, Math.floor(store.maxParallelDownloads || 1)));
+    const requestedThreads = Math.min(32, Math.max(1, Math.floor(store.maxSingleDownloadThreads || 1)));
+    const effectiveParallel = isIOSSafari.value ? Math.min(requestedParallel, 2) : requestedParallel;
+    const effectiveThreads = isIOSSafari.value ? 1 : requestedThreads;
+
     const currentDownloader = new Downloader({
-        maxConcurrentDownloads: store.maxParallelDownloads,
+        maxConcurrentDownloads: effectiveParallel,
         taskOptions: {
-            maxThreads: store.maxSingleDownloadThreads,
+            maxThreads: effectiveThreads,
             chunkSize: 1024 * 1024,
         }
     });
@@ -318,21 +369,24 @@ async function startDownload() {
             if (runId !== downloadRunId) return;
 
             if (file.type === ItemType.SVGA) {
+                const parser = new Parser({ isDisableWebWorker: isIOSSafari.value });
                 try {
-                    const parser = new Parser();
-                    downloadProgress.value.set(file.filename, 5);
-                    const video = await parser.load(file.url);
+                    setFileProgress(file.filename, 5);
+                    const svgaProxyUrl = new URL(`/api/bili/proxy?origin=${encodeURIComponent(file.url)}`, window.location.origin).href;
+                    const video = await parser.load(svgaProxyUrl);
                     if (runId !== downloadRunId) return;
-                    downloadProgress.value.set(file.filename, 20);
+                    setFileProgress(file.filename, 20);
                     const apng = await new SVGAConverter(video).convertToAPNG();
                     if (runId !== downloadRunId) return;
                     await currentDownloader.addRawData(file.filename, apng);
-                    downloadProgress.value.set(file.filename, 100);
+                    setFileProgress(file.filename, 100);
                 } catch (error) {
                     if (runId !== downloadRunId) return;
                     console.error(`SVGA conversion failed for ${file.filename}:`, error);
-                    downloadProgress.value.set(file.filename, -1);
+                    setFileProgress(file.filename, -1);
                     downloadErrors.value.set(file.filename, getErrorMessage(error, 'SVGA 转换失败'));
+                } finally {
+                    parser.destroy();
                 }
                 continue;
             }
@@ -349,17 +403,20 @@ async function startDownload() {
                 FileFullDirectory: file.filename,
                 OnProgress: (loaded: number, total: number) => {
                     if (runId !== downloadRunId) return;
-                    downloadProgress.value.set(file.filename, Math.floor(loaded / total * 100));
+                    const pct = total > 0
+                        ? Math.min(99, Math.max(1, Math.floor((loaded / total) * 100)))
+                        : 50;
+                    setFileProgress(file.filename, pct);
                 },
                 OnFailed: (error: unknown) => {
                     if (runId !== downloadRunId) return;
                     console.error(`Download failed for ${file.filename}:`, error);
-                    downloadProgress.value.set(file.filename, -1);
+                    setFileProgress(file.filename, -1);
                     downloadErrors.value.set(file.filename, getErrorMessage(error, '下载失败'));
                 },
                 OnSuccess: () => {
                     if (runId !== downloadRunId) return;
-                    downloadProgress.value.set(file.filename, 100);
+                    setFileProgress(file.filename, 100);
                 },
             });
         }
@@ -371,7 +428,7 @@ async function startDownload() {
         const message = getErrorMessage(error, '请重试下载');
         files.forEach((file) => {
             if (downloadProgress.value.get(file.filename) === 0) {
-                downloadProgress.value.set(file.filename, -1);
+                setFileProgress(file.filename, -1);
                 downloadErrors.value.set(file.filename, message);
             }
         });
@@ -386,31 +443,70 @@ async function startDownload() {
             downloadRunning.value = false;
         }
     }
+
+    if (runId !== downloadRunId || !props.open) return;
+    if (completedCount.value === 0) return;
+
+    // Pre-finalize the ZIP archive so tapping "保存压缩包" triggers the download
+    // synchronously inside iOS Safari's user-activation gesture.
+    preparingArchive.value = true;
+    try {
+        const content = await currentDownloader.save();
+        if (runId !== downloadRunId || !props.open || !content) return;
+        const filename = `${new Date().toISOString().replaceAll(':', '-').replace(/\.\d{3}Z$/, '')}.zip`;
+        preparedArchive.value = {
+            url: URL.createObjectURL(content),
+            filename,
+            size: content.size,
+        };
+    } catch (error) {
+        if (runId !== downloadRunId) return;
+        console.error('Failed to build download archive:', error);
+        const message = getErrorMessage(error, '打包压缩包失败，请重试');
+        archiveError.value = message;
+        toast.add({
+            title: '打包压缩包失败',
+            description: message,
+            icon: 'i-mdi-alert-circle',
+            color: 'error'
+        });
+    } finally {
+        if (runId === downloadRunId) {
+            preparingArchive.value = false;
+        }
+    }
 }
 
 function closeModal(saved = false) {
-    if (refreshingLinks.value || downloadRunning.value) {
+    if (refreshingLinks.value || downloadRunning.value || preparingArchive.value) {
         downloadRunId++;
-        downloader.value?.cancelAllDownloads();
+        downloader.value?.dispose();
+        downloader.value = null;
         refreshingLinks.value = false;
         downloadRunning.value = false;
+        preparingArchive.value = false;
+    } else {
+        downloader.value?.dispose();
+        downloader.value = null;
     }
+    const revokeDelay = hasTriggeredSave.value ? 60_000 : 0;
+    clearPreparedArchive(revokeDelay);
     emit('close', saved);
 }
 
-async function handlePrimaryAction() {
+function handlePrimaryAction() {
     if (step.value === 1) {
-        await startDownload();
+        void startDownload();
         return;
     }
-    if (await save()) {
-        closeModal(true);
-    }
+    triggerArchiveDownload();
 }
 
 onBeforeUnmount(() => {
     downloadRunId++;
-    downloader.value?.cancelAllDownloads();
+    downloader.value?.dispose();
+    downloader.value = null;
+    clearPreparedArchive(hasTriggeredSave.value ? 60_000 : 0);
 });
 </script>
 
@@ -466,7 +562,7 @@ onBeforeUnmount(() => {
                   data-tour="download-parallel"
                   class="w-28 shrink-0"
                   :min="1"
-                  :max="8"
+                  :max="32"
                   :step="1"
                 />
               </div>
@@ -481,11 +577,14 @@ onBeforeUnmount(() => {
                   data-tour="download-threads"
                   class="w-28 shrink-0"
                   :min="1"
-                  :max="4"
+                  :max="32"
                   :step="1"
                 />
               </div>
             </div>
+            <p v-if="isIOSSafari" class="mt-2 text-xs text-muted">
+              检测到 iOS Safari，下载时将自动启用兼容模式（最多 2 并发、单线程直连并预打包 ZIP），以提高全部下载成功率。
+            </p>
           </section>
 
           <section>
@@ -561,9 +660,25 @@ onBeforeUnmount(() => {
               <div class="mb-2 flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <p class="text-sm font-semibold text-highlighted">
-                    {{ allDownloadsCompleted ? (failedCount > 0 ? '处理完成，部分文件失败' : '全部下载完成') : '正在处理下载队列' }}
+                    {{
+                      preparingArchive
+                        ? '正在打包压缩包...'
+                        : (archiveError
+                            ? '压缩包打包失败'
+                            : (allDownloadsCompleted
+                                ? (completedCount === 0
+                                    ? '全部文件下载失败'
+                                    : (failedCount > 0 ? '处理完成，部分文件失败' : '全部下载完成，可以保存'))
+                                : '正在处理下载队列'))
+                    }}
                   </p>
-                  <p class="text-xs text-muted">{{ settledCount }} / {{ fileList.length }} 个文件已处理</p>
+                  <p class="text-xs text-muted">
+                    {{
+                      preparedArchive
+                        ? `${settledCount} / ${fileList.length} 个文件已处理 · ZIP 大小 ${formatByteSize(preparedArchive.size)}`
+                        : `${settledCount} / ${fileList.length} 个文件已处理`
+                    }}
+                  </p>
                 </div>
                 <span class="w-12 shrink-0 text-right text-sm font-semibold tabular-nums text-highlighted">{{ overallProgress }}%</span>
               </div>
@@ -646,31 +761,31 @@ onBeforeUnmount(() => {
         </p>
         <div class="ml-auto flex w-full items-center justify-end gap-2 sm:w-auto">
           <UButton
-            v-if="step === 2 && allDownloadsCompleted && failedCount > 0"
+            v-if="step === 2 && allDownloadsCompleted && (failedCount > 0 || archiveError)"
             icon="i-mdi-refresh"
             color="neutral"
             variant="outline"
             aria-label="重新下载"
             title="重新下载"
-            :disabled="refreshingLinks || saving"
+            :disabled="refreshingLinks || preparingArchive"
             @click="startDownload"
           />
           <UButton
             data-tour="download-cancel"
             icon="i-mdi-close"
-            :label="refreshingLinks || saving ? '请稍候' : (isDownloading ? '停止并关闭' : (step === 2 ? '关闭' : '取消'))"
+            :label="refreshingLinks || preparingArchive ? '请稍候' : (isDownloading ? '停止并关闭' : (step === 2 ? '关闭' : '取消'))"
             color="neutral"
             variant="outline"
-            :disabled="refreshingLinks || saving"
-            @click="closeModal(false)"
+            :disabled="refreshingLinks || preparingArchive"
+            @click="closeModal(hasTriggeredSave)"
           />
           <UButton
             data-tour="download-next"
             :icon="step === 1 ? 'i-mdi-download' : 'i-mdi-archive-arrow-down-outline'"
-            :label="refreshingLinks ? '正在刷新链接' : (step === 1 ? '开始下载' : (isDownloading ? '正在下载' : '保存压缩包'))"
+            :label="refreshingLinks ? '正在刷新链接' : (step === 1 ? '开始下载' : (isDownloading ? '正在下载' : (preparingArchive ? '正在打包' : '保存压缩包')))"
             color="primary"
-            :loading="refreshingLinks || downloadRunning || saving"
-            :disabled="refreshingLinks || (step === 1 && fileList.length === 0) || (step === 2 && !isAllDownloadsCompleted())"
+            :loading="refreshingLinks || downloadRunning || preparingArchive"
+            :disabled="refreshingLinks || (step === 1 && fileList.length === 0) || (step === 2 && !canSaveArchive)"
             @click="handlePrimaryAction"
           />
         </div>
